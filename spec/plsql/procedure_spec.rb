@@ -855,6 +855,70 @@ RSpec.describe "Parameter type mapping /" do
 
   end
 
+  describe "Function with record parameter containing schema-level object and collection types" do
+    before(:all) do
+      plsql.connect! CONNECTION_PARAMS
+      plsql.execute "DROP PACKAGE test_schema_level_types" rescue nil
+      plsql.execute "DROP TYPE test_exp_list" rescue nil
+      plsql.execute "DROP TYPE test_exp" rescue nil
+      plsql.execute <<-SQL
+        CREATE OR REPLACE TYPE test_exp AS OBJECT (
+          name   VARCHAR2(20),
+          years  NUMBER,
+          months NUMBER,
+          days   NUMBER
+        )
+      SQL
+      plsql.execute <<-SQL
+        CREATE OR REPLACE TYPE test_exp_list AS TABLE OF test_exp
+      SQL
+      plsql.execute <<-SQL
+        CREATE OR REPLACE PACKAGE test_schema_level_types IS
+          TYPE t_result IS RECORD(
+            exp    test_exp,
+            exps   test_exp_list,
+            label  VARCHAR2(20)
+          );
+          FUNCTION echo_result(p_result t_result) RETURN t_result;
+        END;
+      SQL
+      plsql.execute <<-SQL
+        CREATE OR REPLACE PACKAGE BODY test_schema_level_types IS
+          FUNCTION echo_result(p_result t_result) RETURN t_result IS
+          BEGIN
+            RETURN p_result;
+          END;
+        END;
+      SQL
+    end
+
+    after(:all) do
+      plsql.execute "DROP PACKAGE test_schema_level_types"
+      plsql.execute "DROP TYPE test_exp_list"
+      plsql.execute "DROP TYPE test_exp"
+      plsql.logoff
+    end
+
+    it "should read metadata for schema-level object and collection fields" do
+      procedure = PLSQL::Procedure.find(plsql, :echo_result, "TEST_SCHEMA_LEVEL_TYPES")
+      fields = procedure.return[0][:fields]
+      expect(fields[:exp][:data_type]).to eq("OBJECT")
+      expect(fields[:exps][:data_type]).to eq("TABLE")
+    end
+
+    it "should execute function with package record containing schema-level object and collection fields" do
+      result = {
+        exp: { name: "total", years: 12, months: 3, days: 4 },
+        exps: [
+          { name: "special", years: 5, months: 1, days: 2 },
+          { name: "common", years: 7, months: 2, days: 3 }
+        ],
+        label: "test"
+      }
+      expect(plsql.test_schema_level_types.echo_result(result)).to eq(result)
+    end
+  end
+
   describe "Function with boolean parameters" do
     before(:all) do
       plsql.connect! CONNECTION_PARAMS
@@ -2305,6 +2369,41 @@ RSpec.describe "PLS_INTEGER/SIMPLE_INTEGER should be nullable" do
     expect(plsql.test_dbl_p(nil)[:p_num]).to be_nil
   end
 
+end
+
+RSpec.describe "#get_composite_type" do
+  let(:schema) { double("schema") }
+  let(:procedure) do
+    Object.new.extend(PLSQL::ProcedureCommon).tap do |object|
+      object.instance_variable_set(:@schema, schema)
+    end
+  end
+
+  it "should not bind nil package name for schema-level types" do
+    expect(schema).to receive(:select_first).
+      with(/FROM all_plsql_types/, "TEST_OWNER", "T_EXP", "", "TEST_OWNER", "T_EXP").
+      and_return(["OBJECT"])
+    expect(procedure.get_composite_type("TEST_OWNER", "T_EXP", nil)).to eq("OBJECT")
+  end
+
+  it "should resolve schema-level collection type to TABLE or VARRAY" do
+    expect(schema).to receive(:select_first).
+      with(/FROM all_plsql_types/, "TEST_OWNER", "T_EXP_LIST", "", "TEST_OWNER", "T_EXP_LIST").
+      and_return(["COLLECTION"])
+    expect(schema).to receive(:select_first).
+      with(/FROM all_coll_types/, "TEST_OWNER", "T_EXP_LIST").
+      and_return(["TABLE"])
+    expect(procedure.get_composite_type("TEST_OWNER", "T_EXP_LIST", nil)).to eq("TABLE")
+  end
+
+  it "should not allow package collection type as part of another type definition" do
+    expect(schema).to receive(:select_first).
+      with(/FROM all_plsql_types/, "TEST_OWNER", "T_EXP_LIST", "TEST_PACKAGE", "TEST_OWNER", "T_EXP_LIST").
+      and_return(["COLLECTION"])
+    expect do
+      procedure.get_composite_type("TEST_OWNER", "T_EXP_LIST", "TEST_PACKAGE")
+    end.to raise_error(ArgumentError, /definition inside package is not supported/)
+  end
 end
 
 RSpec.describe "#get_argument_metadata" do

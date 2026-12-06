@@ -534,13 +534,19 @@ module PLSQL
     end
 
     def get_composite_type(type_owner, type_name, type_package)
+      # use empty string for schema-level types (which have no package_name in all_plsql_types)
       r = @schema.select_first("SELECT typecode FROM all_plsql_types WHERE owner = :owner AND type_name = :type_name AND package_name = :type_package
                                 UNION ALL
                                 SELECT typecode FROM all_types WHERE owner = :owner AND type_name = :type_name",
-                                type_owner, type_name, type_package, type_owner, type_name)
+                                type_owner, type_name, type_package.to_s, type_owner, type_name)
       typecode = r[0]
-      raise ArgumentError, "#{type_name} type #{build_sql_type_name(type_owner, type_package, type_name)} definition inside package is not supported as part of other type definition," <<
-        " use CREATE TYPE outside package" if typecode == "COLLECTION"
+      if typecode == "COLLECTION"
+        raise ArgumentError, "#{type_name} type #{build_sql_type_name(type_owner, type_package, type_name)} definition inside package is not supported as part of other type definition," <<
+          " use CREATE TYPE outside package" if type_package
+        # Schema-level collection types (CREATE TYPE ... AS TABLE OF / VARRAY OF) are reported as COLLECTION in all_types
+        r = @schema.select_first("SELECT coll_type FROM all_coll_types WHERE owner = :owner AND type_name = :type_name", type_owner, type_name)
+        typecode = r && r[0]
+      end
       typecode
     end
 
